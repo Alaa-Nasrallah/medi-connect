@@ -1,0 +1,17 @@
+.env
+.env.*
+.git
+.github
+.cursor
+.phpunit.cache
+vendor
+uploads
+Draft
+tests
+*.ipynb
+composer.lock
+dashbordfullcodes.txt
+doctor/tstdoctorfullcode..md
+patient/tstpatientfullcode.md
+facility/tstfacilityfullcode
+super-admin/superfullcode.txt

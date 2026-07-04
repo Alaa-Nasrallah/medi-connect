@@ -105,3 +105,7 @@ The following are excluded via `.gitignore` (local dev only):
 ## License
 
 Proprietary — CSC 498 capstone project.
+
+## Deploy on Railway
+
+See **[RAILWAY.md](RAILWAY.md)** for Docker + MySQL setup on Railway (paid after trial).
