@@ -6,12 +6,14 @@ See **[`PRESENTATION_SLIDES.md`](PRESENTATION_SLIDES.md)** — how to explain th
 
 ## Fresh install (full database)
 
-**`medi_connect_full.sql`** — 22 tables + all data.
+**`medi_connect.sql`** — latest full export (schema + data). Use this for deployment.
+
+**`medi_connect_full.sql`** — older 22-table dump (alternative).
 
 Import in phpMyAdmin:
 
 1. Create/select database `medi_connect` (utf8mb4)
-2. Import `medi_connect_full.sql`
+2. Import `medi_connect.sql`
 
 Physical images stay under `uploads/lab_results/` and `uploads/imaging/`.
 
