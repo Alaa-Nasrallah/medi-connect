@@ -1,0 +1,20 @@
+   <div class="chart-container" id="hr-container">
+                        <?php if(count($hr_readings) > 0): ?>
+                            <div class="chart-wrapper">
+                                <canvas id="hrCanvas"></canvas>
+                            </div>
+                            <div class="chart-stats">
+                                <div class="chart-stat">
+                                    <div class="label">Average Heart Rate</div>
+                                    <div class="value" id="hr-avg">-</div>
+                                </div>
+                                <div class="chart-stat">
+                                    <div class="label">Highest Reading</div>
+                                    <div class="value" id="hr-max">-</div>
+                                </div>
+                                <div class="chart-stat">
+                                    <div class="label">Lowest Reading</div>
+                                    <div class="value" id="hr-min">-</div>
+                                </div>
+                            </div>
+                     

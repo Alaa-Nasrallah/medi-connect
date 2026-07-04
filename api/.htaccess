@@ -1,0 +1,4 @@
+# Pass Authorization header to PHP (required for Bearer tokens on Apache/WAMP).
+RewriteEngine On
+RewriteCond %{HTTP:Authorization} .
+RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]

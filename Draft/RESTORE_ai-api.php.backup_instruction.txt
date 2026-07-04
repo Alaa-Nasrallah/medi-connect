@@ -1,0 +1,16 @@
+RESTORE REQUIRED
+
+includes/ai-api.php is currently not parseable (PHP parse error: unexpected identifier "User" on line ~328).
+
+To proceed with the imaging timeout/prompt fix, you must restore includes/ai-api.php to the last working revision.
+
+Options:
+1) Git: checkout the previous commit/branch and re-run.
+2) File backup: copy the last known-good ai-api.php from your backups folder.
+3) Manual: paste the working file contents here.
+
+After restore, I will re-apply:
+- request time guard for action=explain_imaging
+- shorter imaging prompt/tokens
+- safe fallback to text-only if vision is slow.
+

@@ -1,0 +1,20 @@
+{
+    "name": "medi-connect/medi-connect",
+    "description": "Medi-Connect — medical records platform (CSC 498 capstone)",
+    "type": "project",
+    "license": "proprietary",
+    "require": {
+        "php": ">=8.1"
+    },
+    "require-dev": {
+        "phpstan/phpstan": "^2.2",
+        "phpunit/phpunit": "^11.5"
+    },
+    "scripts": {
+        "test": "phpunit --colors=always",
+        "test:coverage": "phpunit --colors=always --coverage-text"
+    },
+    "config": {
+        "sort-packages": true
+    }
+}

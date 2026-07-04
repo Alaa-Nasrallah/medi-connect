@@ -1,0 +1,1515 @@
+##########
+this is all dashbord pages 
+facility 
+<?php
+session_start();
+include '../includes/config.php';
+
+if(!isset($_SESSION['user_id']) || $_SESSION['role'] != 'facility_admin') {
+    header('Location: ../login.php');
+    exit();
+}
+
+$admin_id   = intval($_SESSION['user_id']);
+$admin_name = htmlspecialchars($_SESSION['user_name']);
+
+if(!isset($_SESSION['facility_id'])) {
+    $stmt = mysqli_prepare($conn, "SELECT facility_id FROM facility_admins WHERE user_id = ? LIMIT 1");
+    mysqli_stmt_bind_param($stmt, "i", $admin_id);
+    mysqli_stmt_execute($stmt);
+    $facility_result = mysqli_stmt_get_result($stmt);
+    if($facility_row = mysqli_fetch_assoc($facility_result)) {
+        $_SESSION['facility_id'] = $facility_row['facility_id'];
+        $facility_id = intval($facility_row['facility_id']);
+    } else {
+        die('Error: This user is not linked to any facility. Please contact the administrator.');
+    }
+    mysqli_stmt_close($stmt);
+} else {
+    $facility_id = intval($_SESSION['facility_id']);
+}
+
+$facility = [];
+$stmt = mysqli_prepare($conn, "SELECT * FROM facilities WHERE facility_id = ?");
+mysqli_stmt_bind_param($stmt, "i", $facility_id);
+mysqli_stmt_execute($stmt);
+$result = mysqli_stmt_get_result($stmt);
+if($row = mysqli_fetch_assoc($result)) { $facility = $row; }
+mysqli_stmt_close($stmt);
+
+$stats = ['total_records' => 0, 'lab_results' => 0, 'imaging_results' => 0, 'my_patients' => 0];
+
+$stmt = mysqli_prepare($conn, "SELECT COUNT(*) as total FROM medical_records WHERE facility_id = ?");
+mysqli_stmt_bind_param($stmt, "i", $facility_id);
+mysqli_stmt_execute($stmt);
+$stats['total_records'] = mysqli_fetch_assoc(mysqli_stmt_get_result($stmt))['total'];
+mysqli_stmt_close($stmt);
+
+$stmt = mysqli_prepare($conn, "SELECT COUNT(*) as total FROM lab_results lr JOIN medical_records mr ON lr.record_id = mr.record_id WHERE mr.facility_id = ?");
+mysqli_stmt_bind_param($stmt, "i", $facility_id);
+mysqli_stmt_execute($stmt);
+$stats['lab_results'] = mysqli_fetch_assoc(mysqli_stmt_get_result($stmt))['total'];
+mysqli_stmt_close($stmt);
+
+$stmt = mysqli_prepare($conn, "SELECT COUNT(*) as total FROM imaging_results ir JOIN medical_records mr ON ir.record_id = mr.record_id WHERE mr.facility_id = ?");
+mysqli_stmt_bind_param($stmt, "i", $facility_id);
+mysqli_stmt_execute($stmt);
+$stats['imaging_results'] = mysqli_fetch_assoc(mysqli_stmt_get_result($stmt))['total'];
+mysqli_stmt_close($stmt);
+
+$stmt = mysqli_prepare($conn, "SELECT COUNT(DISTINCT patient_id) as total FROM medical_records WHERE facility_id = ?");
+mysqli_stmt_bind_param($stmt, "i", $facility_id);
+mysqli_stmt_execute($stmt);
+$stats['my_patients'] = mysqli_fetch_assoc(mysqli_stmt_get_result($stmt))['total'];
+mysqli_stmt_close($stmt);
+
+$recent_records = [];
+$stmt = mysqli_prepare($conn, "SELECT mr.*, u.f_name, u.l_name,
+    CASE
+        WHEN mr.record_type = 'LAB'   THEN (SELECT text_date    FROM lab_results     WHERE record_id = mr.record_id LIMIT 1)
+        WHEN mr.record_type = 'Image' THEN (SELECT imaging_date FROM imaging_results WHERE record_id = mr.record_id LIMIT 1)
+    END as record_date
+    FROM medical_records mr
+    JOIN users u ON mr.patient_id = u.user_id
+    WHERE mr.facility_id = ?
+    ORDER BY mr.record_id DESC
+    LIMIT 8");
+mysqli_stmt_bind_param($stmt, "i", $facility_id);
+mysqli_stmt_execute($stmt);
+$result = mysqli_stmt_get_result($stmt);
+while($row = mysqli_fetch_assoc($result)) { $recent_records[] = $row; }
+mysqli_stmt_close($stmt);
+
+$chart_labels = []; $chart_lab = []; $chart_img = [];
+for($i = 5; $i >= 0; $i--) {
+    $month_start    = date('Y-m-01', strtotime("-$i months"));
+    $month_end      = date('Y-m-t',  strtotime("-$i months"));
+    $chart_labels[] = date('M Y',    strtotime($month_start));
+
+    $stmt2 = mysqli_prepare($conn, "SELECT COUNT(*) as total FROM lab_results lr JOIN medical_records mr ON lr.record_id = mr.record_id WHERE mr.facility_id = ? AND lr.text_date BETWEEN ? AND ?");
+    mysqli_stmt_bind_param($stmt2, "iss", $facility_id, $month_start, $month_end);
+    mysqli_stmt_execute($stmt2);
+    $chart_lab[] = (int)mysqli_fetch_assoc(mysqli_stmt_get_result($stmt2))['total'];
+    mysqli_stmt_close($stmt2);
+
+    $stmt3 = mysqli_prepare($conn, "SELECT COUNT(*) as total FROM imaging_results ir JOIN medical_records mr ON ir.record_id = mr.record_id WHERE mr.facility_id = ? AND ir.imaging_date BETWEEN ? AND ?");
+    mysqli_stmt_bind_param($stmt3, "iss", $facility_id, $month_start, $month_end);
+    mysqli_stmt_execute($stmt3);
+    $chart_img[] = (int)mysqli_fetch_assoc(mysqli_stmt_get_result($stmt3))['total'];
+    mysqli_stmt_close($stmt3);
+}
+
+$facility_name_safe    = htmlspecialchars($facility['facility_name']  ?? '');
+$facility_address_safe = htmlspecialchars($facility['address']        ?? '');
+$facility_phone_safe   = htmlspecialchars($facility['phone']          ?? '');
+$facility_type_safe    = htmlspecialchars($facility['facility_type']  ?? '');
+?>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dashboard – <?php echo $facility_name_safe; ?></title>
+    <link rel="stylesheet" href="../assets/css/style.css">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: #f5f7fa; }
+
+        .dashboard-container { display: flex; min-height: 100vh; }
+
+        /* ── SIDEBAR (matches upload-imaging style) ── */
+        .sidebar {
+            width: 280px;
+            background: white;
+            box-shadow: 2px 0 10px rgba(0,0,0,0.1);
+            position: fixed;
+            height: 100vh;
+            overflow-y: auto;
+            z-index: 100;
+        }
+        .sidebar-header {
+            padding: 25px 20px;
+            background: linear-gradient(135deg, #FF6B6B 0%, #C92A2A 100%);
+            color: white;
+        }
+        .sidebar-header h2  { font-size: 1.3rem; margin-bottom: 5px; }
+        .sidebar-header p   { font-size: 0.9rem; opacity: 0.9; }
+        .facility-name {
+            font-size: 0.85rem; margin-top: 5px;
+            padding-top: 8px;
+            border-top: 1px solid rgba(255,255,255,0.3);
+        }
+        .sidebar-menu { padding: 20px 0; }
+        .menu-item {
+            padding: 15px 25px; color: #333;
+            text-decoration: none; display: flex;
+            align-items: center; gap: 12px;
+            transition: all 0.3s ease;
+            border-left: 3px solid transparent;
+        }
+        .menu-item:hover, .menu-item.active {
+            background: #ffe3e3; color: #C92A2A;
+            border-left-color: #C92A2A;
+        }
+        .menu-item .icon { font-size: 1.3rem; }
+
+        /* ── MAIN ── */
+        .main-content { margin-left: 280px; flex: 1; padding: 30px; }
+
+        /* ── TOP BAR ── */
+        .top-bar {
+            background: white; padding: 20px 30px;
+            border-radius: 15px; margin-bottom: 30px;
+            display: flex; justify-content: space-between; align-items: center;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.05);
+        }
+        .top-bar h1 { color: #2C3E50; font-size: 1.8rem; }
+        .logout-btn {
+            background: #E74C3C; color: white;
+            padding: 10px 20px; border-radius: 8px;
+            text-decoration: none; transition: all 0.3s ease;
+        }
+        .logout-btn:hover { background: #c0392b; }
+
+        /* ── FACILITY BANNER ── */
+        .facility-banner {
+            background: linear-gradient(135deg, #FF6B6B 0%, #C92A2A 100%);
+            color: white; padding: 22px 28px; border-radius: 15px;
+            margin-bottom: 25px;
+            display: flex; justify-content: space-between; align-items: center;
+            box-shadow: 0 4px 15px rgba(201,42,42,0.3);
+        }
+        .facility-banner h2 { font-size: 1.5rem; margin-bottom: 5px; }
+        .facility-banner p  { opacity: 0.88; font-size: 0.92rem; margin-top: 3px; }
+        .type-badge {
+            background: rgba(255,255,255,0.2);
+            padding: 8px 18px; border-radius: 20px;
+            font-size: 0.88rem; white-space: nowrap;
+        }
+
+        /* ── STATS ── */
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 20px; margin-bottom: 25px;
+        }
+        .stat-card {
+            background: white; padding: 22px; border-radius: 15px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.05);
+            transition: transform 0.3s ease;
+            border-left: 4px solid transparent;
+        }
+       
+        .stat-card.patients { border-left-color: #3B82F6; }
+        .stat-card.records  { border-left-color: #8B5CF6; }
+        .stat-card.labs     { border-left-color: #10B981; }
+        .stat-card.imaging  { border-left-color: #F59E0B; }
+        .s-icon  { font-size: 2rem; margin-bottom: 10px; }
+        .s-num   { font-size: 2.2rem; font-weight: 700; color: #2C3E50; }
+        .s-label { font-size: 0.82rem; color: #6b7280; margin-top: 2px; }
+
+        /* ── CARD (matches upload style) ── */
+        .card {
+            background: white; padding: 30px;
+            border-radius: 15px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.05);
+            margin-bottom: 25px;
+        }
+        .card h3 {
+            color: #2C3E50; margin-bottom: 20px;
+            padding-bottom: 15px;
+            border-bottom: 2px solid #f0f0f0;
+            font-size: 1.1rem;
+        }
+
+        /* ── CHARTS ── */
+        .charts-row {
+            display: grid;
+            grid-template-columns: 2fr 1fr;
+            gap: 20px; margin-bottom: 25px;
+        }
+        .chart-card {
+            background: white; padding: 30px;
+            border-radius: 15px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.05);
+        }
+        .chart-card h3 {
+            color: #2C3E50; margin-bottom: 20px;
+            padding-bottom: 15px;
+            border-bottom: 2px solid #f0f0f0;
+            font-size: 1.05rem;
+        }
+        .chart-wrap { position: relative; height: 240px; }
+
+        /* ── RECENT RECORDS ── */
+        .record-item {
+            display: flex; align-items: center; gap: 14px;
+            padding: 14px 0; border-bottom: 1px solid #f5f5f5;
+            transition: background 0.2s;
+        }
+        .record-item:last-child { border-bottom: none; }
+        .record-item:hover { background: #fff5f5; border-radius: 10px; padding-left: 8px; }
+        .record-badge {
+            width: 44px; height: 44px; border-radius: 12px;
+            display: flex; align-items: center; justify-content: center;
+            font-size: 1.3rem; flex-shrink: 0;
+        }
+        .badge-lab   { background: #d1fae5; }
+        .badge-img   { background: #fef3c7; }
+        .badge-other { background: #e0e7ff; }
+        .r-name { font-size: 0.93rem; font-weight: 600; color: #2C3E50; }
+        .r-date { font-size: 0.78rem; color: #9ca3af; margin-top: 2px; }
+        .type-label {
+            margin-left: auto; font-size: 0.73rem;
+            padding: 4px 12px; border-radius: 20px; font-weight: 500;
+        }
+        .label-lab   { background: #d1fae5; color: #065f46; }
+        .label-img   { background: #fef3c7; color: #92400e; }
+        .label-other { background: #e0e7ff; color: #3730a3; }
+
+        .empty-state { text-align: center; padding: 40px; color: #9ca3af; }
+        .e-icon { font-size: 3rem; opacity: 0.3; margin-bottom: 10px; }
+
+
+        @media(max-width: 1100px) {
+            .stats-grid { grid-template-columns: repeat(2, 1fr); }
+            .charts-row { grid-template-columns: 1fr; }
+        }
+        @media(max-width: 768px) {
+            .sidebar { display: none; }
+            .main-content { margin-left: 0; padding: 16px; }
+            .stats-grid { grid-template-columns: repeat(2, 1fr); }
+            .facility-banner { flex-direction: column; gap: 12px; }
+        }
+    </style>
+</head>
+<body>
+
+
+<div class="dashboard-container">
+
+    <!-- SIDEBAR -->
+    <aside class="sidebar">
+        <div class="sidebar-header">
+            <h2>🏥 Medi-Connect</h2>
+            <p><?php echo $admin_name; ?></p>
+            <div class="facility-name">🏥 <?php echo $facility_name_safe; ?></div>
+        </div>
+        <nav class="sidebar-menu">
+<a href="dashboard.php"          class="menu-item active"><span class="icon">📊</span><span>Dashboard</span></a>
+<a href="my-patients.php"        class="menu-item"><span class="icon">👥</span><span>Our Patients</span></a>
+<a href="upload-lab-results.php" class="menu-item"><span class="icon">🧪</span><span>Upload Lab Results</span></a>
+<a href="upload-imaging.php"     class="menu-item"><span class="icon">📷</span><span>Upload Imaging</span></a>
+<a href="manage-records.php"     class="menu-item"><span class="icon">✏️</span><span>Manage Records</span></a>
+<a href="reports.php"            class="menu-item"><span class="icon">📊</span><span>Reports</span></a>
+<a href="profile.php"            class="menu-item"><span class="icon">👤</span><span>Profile</span></a>
+        </nav>
+    </aside>
+
+    <!-- MAIN -->
+    <main class="main-content">
+
+        <!-- Top Bar -->
+        <div class="top-bar">
+            <h1>📊 Dashboard</h1>
+            <a href="../logout.php" class="logout-btn">Logout</a>
+        </div>
+
+        <!-- Facility Banner -->
+        <div class="facility-banner">
+            <div>
+                <h2>🏥 <?php echo $facility_name_safe; ?></h2>
+                <p>📍 <?php echo $facility_address_safe; ?> &nbsp;•&nbsp; 📞 <?php echo $facility_phone_safe; ?></p>
+            </div>
+            <div class="type-badge">🏷️ <?php echo $facility_type_safe; ?></div>
+        </div>
+
+        <!-- Stats -->
+        <div class="stats-grid">
+            <div class="stat-card patients">
+                <div class="s-icon">👥</div>
+                <div class="s-num"><?php echo $stats['my_patients']; ?></div>
+                <div class="s-label">Patients</div>
+            </div>
+            <div class="stat-card records">
+                <div class="s-icon">📋</div>
+                <div class="s-num"><?php echo $stats['total_records']; ?></div>
+                <div class="s-label">Medical Records</div>
+            </div>
+            <div class="stat-card labs">
+                <div class="s-icon">🧪</div>
+                <div class="s-num"><?php echo $stats['lab_results']; ?></div>
+                <div class="s-label">Lab Tests</div>
+            </div>
+            <div class="stat-card imaging">
+                <div class="s-icon">📷</div>
+                <div class="s-num"><?php echo $stats['imaging_results']; ?></div>
+                <div class="s-label">Imaging Studies</div>
+            </div>
+        </div>
+
+        <!-- Charts -->
+        <div class="charts-row">
+            <div class="chart-card">
+                <h3>📈 Lab Tests & Imaging — Last 6 Months</h3>
+                <div class="chart-wrap">
+                    <canvas id="barChart"></canvas>
+                </div>
+            </div>
+            <div class="chart-card">
+                <h3>🍩 Records Distribution</h3>
+                <div class="chart-wrap">
+                    <canvas id="doughnutChart"></canvas>
+                </div>
+            </div>
+        </div>
+
+        <!-- Recent Records -->
+        <div class="card">
+            <h3>📋 Recently Uploaded Records</h3>
+            <?php if(count($recent_records) > 0): ?>
+                <?php foreach($recent_records as $record): ?>
+                    <div class="record-item">
+                        <?php if($record['record_type'] == 'LAB'): ?>
+                            <div class="record-badge badge-lab">🧪</div>
+                            <div>
+                                <div class="r-name"><?php echo htmlspecialchars($record['f_name'] . ' ' . $record['l_name']); ?></div>
+                                <div class="r-date"><?php echo $record['record_date'] ? '📅 ' . htmlspecialchars($record['record_date']) : 'No date'; ?></div>
+                            </div>
+                            <span class="type-label label-lab">Lab Test</span>
+                        <?php elseif($record['record_type'] == 'Image'): ?>
+                            <div class="record-badge badge-img">📷</div>
+                            <div>
+                                <div class="r-name"><?php echo htmlspecialchars($record['f_name'] . ' ' . $record['l_name']); ?></div>
+                                <div class="r-date"><?php echo $record['record_date'] ? '📅 ' . htmlspecialchars($record['record_date']) : 'No date'; ?></div>
+                            </div>
+                            <span class="type-label label-img">Imaging</span>
+                        <?php else: ?>
+                            <div class="record-badge badge-other">📄</div>
+                            <div>
+                                <div class="r-name"><?php echo htmlspecialchars($record['f_name'] . ' ' . $record['l_name']); ?></div>
+                                <div class="r-date">No date</div>
+                            </div>
+                            <span class="type-label label-other">Record</span>
+                        <?php endif; ?>
+                    </div>
+                <?php endforeach; ?>
+            <?php else: ?>
+                <div class="empty-state">
+                    <div class="e-icon">📋</div>
+                    <p>No records uploaded yet.</p>
+                </div>
+            <?php endif; ?>
+        </div>
+
+    </main>
+</div>
+
+<script>
+const labels  = <?php echo json_encode($chart_labels); ?>;
+const labData = <?php echo json_encode($chart_lab); ?>;
+const imgData = <?php echo json_encode($chart_img); ?>;
+
+new Chart(document.getElementById('barChart').getContext('2d'), {
+    type: 'bar',
+    data: {
+        labels: labels,
+        datasets: [
+            { label: 'Lab Tests', data: labData, backgroundColor: 'rgba(16,185,129,0.75)', borderRadius: 6 },
+            { label: 'Imaging',   data: imgData, backgroundColor: 'rgba(245,158,11,0.75)',  borderRadius: 6 }
+        ]
+    },
+    options: {
+        responsive: true, maintainAspectRatio: false,
+        plugins: { legend: { position: 'top' } },
+        scales: {
+            x: { grid: { display: false } },
+            y: { beginAtZero: true, ticks: { stepSize: 1 } }
+        }
+    }
+});
+
+new Chart(document.getElementById('doughnutChart').getContext('2d'), {
+    type: 'doughnut',
+    data: {
+        labels: ['Lab Tests', 'Imaging'],
+        datasets: [{
+            data: [<?php echo $stats['lab_results']; ?>, <?php echo $stats['imaging_results']; ?>],
+            backgroundColor: ['rgba(16,185,129,0.8)', 'rgba(245,158,11,0.8)'],
+            borderWidth: 0, hoverOffset: 6
+        }]
+    },
+    options: {
+        responsive: true, maintainAspectRatio: false,
+        cutout: '68%',
+        plugins: { legend: { position: 'bottom' } }
+    }
+});
+</script>
+
+</body>
+</html>
+
+
+patient 
+
+<?php
+session_start();
+include '../includes/config.php';
+
+if(!isset($_SESSION['user_id']) || $_SESSION['role'] != 'patient') {
+    header('Location: ../login.php');
+    exit();
+}
+
+$patient_id = $_SESSION['user_id'];
+$patient_name = $_SESSION['user_name'];
+
+$stats = ['total_records' => 0, 'total_readings' => 0, 'active_medications' => 0];
+
+$result = mysqli_query($conn, "SELECT COUNT(*) as total FROM medical_records WHERE patient_id = $patient_id");
+if($row = mysqli_fetch_assoc($result)) $stats['total_records'] = $row['total'];
+
+$result = mysqli_query($conn, "SELECT COUNT(*) as total FROM health_readings WHERE patient_id = $patient_id");
+if($row = mysqli_fetch_assoc($result)) $stats['total_readings'] = $row['total'];
+
+$result = mysqli_query($conn, "SELECT COUNT(*) as total FROM medications WHERE patient_id = $patient_id AND (end_date IS NULL OR end_date >= CURDATE())");
+if($row = mysqli_fetch_assoc($result)) $stats['active_medications'] = $row['total'];
+
+$bp_readings = [];
+$query = "SELECT value1, value2, reading_id FROM health_readings WHERE patient_id = $patient_id AND reading_type = 'blood_pressure' ORDER BY reading_id ASC LIMIT 30";
+$result = mysqli_query($conn, $query);
+while($row = mysqli_fetch_assoc($result)) $bp_readings[] = $row;
+$bp_readings = array_reverse($bp_readings);
+
+$hr_readings = [];
+$query = "SELECT value1, reading_id FROM health_readings WHERE patient_id = $patient_id AND reading_type = 'heart_rate' ORDER BY reading_id ASC LIMIT 30";
+$result = mysqli_query($conn, $query);
+while($row = mysqli_fetch_assoc($result)) $hr_readings[] = $row;
+$hr_readings = array_reverse($hr_readings);
+
+$glucose_readings = [];
+$query = "SELECT value1, reading_id FROM health_readings WHERE patient_id = $patient_id AND reading_type = 'glucose' ORDER BY reading_id ASC LIMIT 30";
+$result = mysqli_query($conn, $query);
+while($row = mysqli_fetch_assoc($result)) $glucose_readings[] = $row;
+$glucose_readings = array_reverse($glucose_readings);
+
+$recent_visits = [];
+$query = "SELECT dv.*, u.f_name, u.l_name, f.facility_name FROM doctor_visits dv JOIN users u ON dv.doctor_id = u.user_id JOIN facilities f ON dv.facility_id = f.facility_id WHERE dv.patient_id = $patient_id ORDER BY dv.visit_date DESC LIMIT 3";
+$result = mysqli_query($conn, $query);
+while($row = mysqli_fetch_assoc($result)) $recent_visits[] = $row;
+
+$active_meds = [];
+$query = "SELECT * FROM medications WHERE patient_id = $patient_id AND (end_date IS NULL OR end_date >= CURDATE()) ORDER BY start_date DESC LIMIT 5";
+$result = mysqli_query($conn, $query);
+while($row = mysqli_fetch_assoc($result)) $active_meds[] = $row;
+?>
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dashboard - Patient</title>
+    <link rel="stylesheet" href="../assets/css/style.css">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        .dashboard-container { display: flex; min-height: 100vh; background: #f5f7fa; }
+        .sidebar { width: 280px; background: white; box-shadow: 2px 0 10px rgba(0,0,0,0.1); position: fixed; height: 100vh; overflow-y: auto; }
+        .sidebar-header { padding: 25px 20px; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; }
+        .sidebar-header h2 { font-size: 1.3rem; margin-bottom: 5px; }
+        .sidebar-header p { font-size: 0.9rem; opacity: 0.9; }
+        .sidebar-menu { padding: 20px 0; }
+        .menu-item { padding: 15px 25px; color: #333; text-decoration: none; display: flex; align-items: center; gap: 12px; transition: all 0.3s ease; border-left: 3px solid transparent; }
+        .menu-item:hover, .menu-item.active { background: #f0f4ff; color: #4A90E2; border-left-color: #4A90E2; }
+        .menu-item .icon { font-size: 1.3rem; }
+        .main-content { margin-left: 280px; flex: 1; padding: 30px; }
+        .top-bar { background: white; padding: 20px 30px; border-radius: 15px; margin-bottom: 30px; display: flex; justify-content: space-between; align-items: center; box-shadow: 0 2px 10px rgba(0,0,0,0.05); }
+        .top-bar h1 { color: #2C3E50; font-size: 1.8rem; }
+        .logout-btn { background: #E74C3C; color: white; padding: 10px 20px; border-radius: 8px; text-decoration: none; transition: all 0.3s ease; }
+        .logout-btn:hover { background: #c0392b; transform: translateY(-2px); }
+        .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 20px; margin-bottom: 30px; }
+        .stat-card { background: white; padding: 25px; border-radius: 15px; box-shadow: 0 2px 10px rgba(0,0,0,0.05); transition: all 0.3s ease; }
+        .stat-card:hover { transform: translateY(-5px); box-shadow: 0 5px 20px rgba(0,0,0,0.1); }
+        .stat-card .icon { font-size: 2.5rem; margin-bottom: 10px; }
+        .stat-card h3 { font-size: 2rem; color: #2C3E50; margin-bottom: 5px; }
+        .stat-card p { color: #7f8c8d; font-size: 0.95rem; }
+        .card { background: white; padding: 25px; border-radius: 15px; box-shadow: 0 2px 10px rgba(0,0,0,0.05); margin-bottom: 20px; }
+        .card-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; padding-bottom: 15px; border-bottom: 2px solid #f0f0f0; }
+        .card-header h3 { color: #2C3E50; font-size: 1.3rem; }
+        .view-all { color: #4A90E2; text-decoration: none; font-size: 0.9rem; font-weight: 600; }
+        .view-all:hover { text-decoration: underline; }
+        .visit-item, .med-item { padding: 15px; border-radius: 10px; background: #f8f9fa; margin-bottom: 12px; transition: all 0.3s ease; }
+        .visit-item:hover, .med-item:hover { background: #e9ecef; }
+        .visit-item strong, .med-item strong { color: #4A90E2; }
+        .empty-state { text-align: center; padding: 40px 20px; color: #7f8c8d; }
+        .empty-state .icon { font-size: 4rem; opacity: 0.3; margin-bottom: 15px; }
+        .charts-section { margin-bottom: 30px; }
+        .chart-tabs { display: flex; gap: 10px; margin-bottom: 20px; flex-wrap: wrap; }
+        .chart-tab { padding: 12px 25px; background: white; border: 2px solid #e0e0e0; border-radius: 10px; cursor: pointer; transition: all 0.3s ease; font-weight: 600; display: flex; align-items: center; gap: 8px; font-size: 0.95rem; }
+        .chart-tab:hover { border-color: #4A90E2; transform: translateY(-2px); }
+        .chart-tab.active { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; border-color: #667eea; }
+        .chart-container { display: none; }
+        .chart-container.active { display: block; }
+        .chart-wrapper { position: relative; height: 300px; margin-bottom: 15px; }
+        .chart-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; margin-top: 15px; padding-top: 15px; border-top: 2px solid #f0f0f0; }
+        .chart-stat { text-align: center; padding: 10px; background: #f8f9fa; border-radius: 8px; }
+        .chart-stat .label { font-size: 0.8rem; color: #7f8c8d; margin-bottom: 3px; }
+        .chart-stat .value { font-size: 1.3rem; font-weight: 700; color: #2C3E50; }
+
+        /* ── BMI Calculator ── */
+        .bmi-card { background: white; border-radius: 15px; padding: 25px; margin-bottom: 20px; box-shadow: 0 2px 10px rgba(0,0,0,0.05); }
+        .bmi-card .card-header { border-bottom: 2px solid #f0f0f0; margin-bottom: 20px; padding-bottom: 15px; }
+        .bmi-unit-toggle { display: flex; background: #f5f7fa; border: 1px solid #e0e0e0; border-radius: 10px; padding: 4px; gap: 4px; margin-bottom: 20px; }
+        .bmi-unit-toggle button { flex: 1; padding: 10px 12px; border: none; border-radius: 8px; cursor: pointer; font-size: 0.9rem; font-weight: 500; background: transparent; color: #666; transition: all 0.2s; }
+        .bmi-unit-toggle button.active { background: white; color: #2C3E50; box-shadow: 0 2px 8px rgba(0,0,0,0.1); }
+        .bmi-inputs { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 15px; margin-bottom: 20px; }
+        .bmi-input-group label { display: block; margin-bottom: 8px; color: #333; font-weight: 600; font-size: 0.88rem; }
+        .bmi-input-group input, .bmi-input-group select { width: 100%; padding: 11px 13px; border: 2px solid #e0e0e0; border-radius: 10px; font-size: 0.95rem; transition: all 0.3s ease; box-sizing: border-box; background: white; }
+        .bmi-input-group input:focus, .bmi-input-group select:focus { outline: none; border-color: #4A90E2; }
+        .bmi-calculate-btn { width: 100%; padding: 14px; background: linear-gradient(135deg, #4A90E2 0%, #50C878 100%); color: white; border: none; border-radius: 12px; font-size: 1.05rem; font-weight: 700; cursor: pointer; transition: all 0.3s ease; margin-bottom: 20px; }
+        .bmi-calculate-btn:hover { transform: translateY(-2px); box-shadow: 0 5px 20px rgba(74,144,226,0.4); }
+        .bmi-result { display: none; padding: 20px; border-radius: 15px; animation: fadeIn 0.5s ease; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+        .bmi-result.show { display: block; }
+        .bmi-number { font-size: 3.5rem; font-weight: 800; margin-bottom: 5px; }
+        .bmi-category { font-size: 1.3rem; font-weight: 700; margin-bottom: 15px; }
+        .bmi-bar-container { background: #e0e0e0; border-radius: 50px; height: 12px; margin: 15px 0; position: relative; overflow: hidden; }
+        .bmi-bar-fill { height: 100%; border-radius: 50px; background: linear-gradient(90deg, #2196F3, #4CAF50, #FF9800, #F44336); }
+        .bmi-indicator { position: absolute; top: -4px; width: 20px; height: 20px; background: #2C3E50; border-radius: 50%; transform: translateX(-50%); transition: left 1s ease; border: 3px solid white; box-shadow: 0 2px 5px rgba(0,0,0,0.3); }
+        .bmi-scale-labels { display: flex; justify-content: space-between; font-size: 0.72rem; color: #666; margin-top: 5px; }
+        .bmi-details { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 15px; }
+        .bmi-detail-item { background: white; padding: 12px; border-radius: 10px; text-align: center; }
+        .bmi-detail-item .label { font-size: 0.78rem; color: #7f8c8d; margin-bottom: 4px; }
+        .bmi-detail-item .value { font-size: 1.05rem; font-weight: 700; color: #2C3E50; }
+
+        /* ── Specialist Card ── */
+        .specialist-card { display: none; border-radius: 15px; overflow: hidden; border: 1px solid #e0e0e0; margin-top: 20px; }
+        .specialist-card.show { display: block; animation: fadeIn 0.5s ease; }
+        .spec-header { background: linear-gradient(135deg, #f97316 0%, #ef4444 100%); padding: 20px; display: flex; align-items: center; gap: 15px; }
+        .spec-avatar { width: 56px; height: 56px; border-radius: 50%; background: rgba(255,255,255,0.25); border: 2px solid rgba(255,255,255,0.6); display: flex; align-items: center; justify-content: center; font-size: 1.2rem; font-weight: 700; color: white; flex-shrink: 0; }
+        .spec-name { color: white; font-size: 1.1rem; font-weight: 700; margin-bottom: 3px; }
+        .spec-credentials { color: rgba(255,255,255,0.85); font-size: 0.82rem; }
+        .spec-body { padding: 20px; background: #fff8f5; }
+        .spec-tags { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 15px; }
+        .spec-tag { font-size: 0.78rem; padding: 5px 12px; border-radius: 50px; background: white; color: #c2410c; border: 1px solid #fed7aa; font-weight: 600; }
+        .spec-note { font-size: 0.9rem; color: #555; line-height: 1.6; margin-bottom: 15px; padding: 12px 15px; background: white; border-radius: 10px; border-left: 4px solid #f97316; }
+        .wa-btn { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; padding: 14px; background: #25D366; border: none; border-radius: 12px; color: white; font-size: 0.95rem; font-weight: 700; cursor: pointer; text-decoration: none; box-sizing: border-box; transition: all 0.3s ease; }
+        .wa-btn:hover { background: #1da851; transform: translateY(-2px); box-shadow: 0 5px 15px rgba(37,211,102,0.4); }
+        .wa-icon { width: 20px; height: 20px; flex-shrink: 0; }
+    </style>
+</head>
+<body>
+<div class="dashboard-container">
+    <aside class="sidebar">
+        <div class="sidebar-header">
+            <h2>🏥 Medi-Connect</h2>
+            <p>Welcome, <?php echo $patient_name; ?></p>
+        </div>
+        <nav class="sidebar-menu">
+            <a href="dashboard.php" class="menu-item active"><span class="icon">📊</span><span>Dashboard</span></a>
+            <a href="medical-records.php" class="menu-item"><span class="icon">📋</span><span>Medical Records</span></a>
+            <a href="upload-document.php" class="menu-item"><span class="icon">📤</span><span>Upload Document</span></a>
+            <a href="health-readings.php" class="menu-item"><span class="icon">❤️</span><span>Health Readings</span></a>
+            <a href="medications.php" class="menu-item"><span class="icon">💊</span><span>Medications</span></a>
+            <a href="appointments.php" class="menu-item"><span class="icon">📅</span><span>Medical Visits</span></a>
+            <a href="book-appointment.php" class="menu-item"><span class="icon">🗓️</span><span>Book Appointment</span></a>
+            <a href="share-records.php" class="menu-item"><span class="icon">🔗</span><span>Share Records</span></a>
+            <a href="profile.php" class="menu-item"><span class="icon">👤</span><span>Profile</span></a>
+        </nav>
+    </aside>
+
+    <main class="main-content">
+        <div class="top-bar">
+            <h1>Dashboard</h1>
+            <a href="../logout.php" class="logout-btn">Logout</a>
+        </div>
+
+        <!-- Stats Grid -->
+        <div class="stats-grid">
+            <div class="stat-card">
+                <div class="icon">📋</div>
+                <h3><?php echo $stats['total_records']; ?></h3>
+                <p>Medical Records</p>
+            </div>
+            <div class="stat-card">
+                <div class="icon">❤️</div>
+                <h3><?php echo $stats['total_readings']; ?></h3>
+                <p>Health Readings</p>
+            </div>
+            <div class="stat-card">
+                <div class="icon">💊</div>
+                <h3><?php echo $stats['active_medications']; ?></h3>
+                <p>Active Medications</p>
+            </div>
+        </div>
+
+        <!-- Charts Section -->
+        <div class="charts-section">
+            <div class="card">
+                <div class="card-header">
+                    <h3>📈 Health Readings Charts</h3>
+                    <a href="health-readings.php" class="view-all">Manage Readings ←</a>
+                </div>
+                <div class="chart-tabs">
+                    <button class="chart-tab active" onclick="showChart('bp')"><span>🩺</span><span>Blood Pressure</span></button>
+                    <button class="chart-tab" onclick="showChart('hr')"><span>❤️</span><span>Heart Rate</span></button>
+                    <button class="chart-tab" onclick="showChart('glucose')"><span>🩸</span><span>Blood Sugar</span></button>
+                </div>
+                <div class="chart-container active" id="bp-container">
+                    <?php if(count($bp_readings) > 0): ?>
+                        <div class="chart-wrapper"><canvas id="bpCanvas"></canvas></div>
+                        <div class="chart-stats">
+                            <div class="chart-stat"><div class="label">Average Systolic</div><div class="value" id="bp-sys-avg">-</div></div>
+                            <div class="chart-stat"><div class="label">Average Diastolic</div><div class="value" id="bp-dia-avg">-</div></div>
+                            <div class="chart-stat"><div class="label">Number of Readings</div><div class="value"><?php echo count($bp_readings); ?></div></div>
+                        </div>
+                    <?php else: ?>
+                        <div class="empty-state"><div class="icon">🩺</div><p>No blood pressure readings</p></div>
+                    <?php endif; ?>
+                </div>
+                <div class="chart-container" id="hr-container">
+                    <?php if(count($hr_readings) > 0): ?>
+                        <div class="chart-wrapper"><canvas id="hrCanvas"></canvas></div>
+                        <div class="chart-stats">
+                            <div class="chart-stat"><div class="label">Average Heart Rate</div><div class="value" id="hr-avg">-</div></div>
+                            <div class="chart-stat"><div class="label">Highest</div><div class="value" id="hr-max">-</div></div>
+                            <div class="chart-stat"><div class="label">Lowest</div><div class="value" id="hr-min">-</div></div>
+                        </div>
+                    <?php else: ?>
+                        <div class="empty-state"><div class="icon">❤️</div><p>No heart rate readings</p></div>
+                    <?php endif; ?>
+                </div>
+                <div class="chart-container" id="glucose-container">
+                    <?php if(count($glucose_readings) > 0): ?>
+                        <div class="chart-wrapper"><canvas id="glucoseCanvas"></canvas></div>
+                        <div class="chart-stats">
+                            <div class="chart-stat"><div class="label">Average Glucose</div><div class="value" id="glucose-avg">-</div></div>
+                            <div class="chart-stat"><div class="label">Highest</div><div class="value" id="glucose-max">-</div></div>
+                            <div class="chart-stat"><div class="label">Lowest</div><div class="value" id="glucose-min">-</div></div>
+                        </div>
+                    <?php else: ?>
+                        <div class="empty-state"><div class="icon">🩸</div><p>No glucose readings</p></div>
+                    <?php endif; ?>
+                </div>
+            </div>
+        </div>
+
+        <!-- Recent Visits -->
+        <div class="card">
+            <div class="card-header">
+                <h3>Recent Medical Visits</h3>
+                <a href="appointments.php" class="view-all">← View All</a>
+            </div>
+            <?php if(count($recent_visits) > 0): ?>
+                <?php foreach($recent_visits as $visit): ?>
+                    <div class="visit-item">
+                        <strong>Dr. <?php echo $visit['f_name'] . ' ' . $visit['l_name']; ?></strong><br>
+                        <span style="color:#666;font-size:0.9rem;">📍 <?php echo $visit['facility_name']; ?> • 📅 <?php echo date('Y-m-d', strtotime($visit['visit_date'])); ?></span><br>
+                        <span style="color:#666;font-size:0.9rem;">Reason: <?php echo $visit['reason']; ?></span>
+                    </div>
+                <?php endforeach; ?>
+            <?php else: ?>
+                <div class="empty-state"><div class="icon">👨‍⚕️</div><p>No recent medical visits recorded</p></div>
+            <?php endif; ?>
+        </div>
+
+        <!-- Active Medications -->
+        <div class="card">
+            <div class="card-header">
+                <h3>Active Medications</h3>
+                <a href="medications.php" class="view-all">← View All</a>
+            </div>
+            <?php if(count($active_meds) > 0): ?>
+                <?php foreach($active_meds as $med): ?>
+                    <div class="med-item">
+                        <strong>💊 <?php echo $med['drug_name']; ?></strong>
+                        <span style="float:left;color:#666;"><?php echo $med['dosage']; ?></span><br>
+                        <span style="color:#666;font-size:0.9rem;">📅 from <?php echo $med['start_date']; ?><?php if($med['end_date']): ?> to <?php echo $med['end_date']; ?><?php endif; ?></span>
+                    </div>
+                <?php endforeach; ?>
+            <?php else: ?>
+                <div class="empty-state"><div class="icon">💊</div><p>No active medications</p></div>
+            <?php endif; ?>
+        </div>
+
+        <!-- ══════════════════════════════════════
+             BMI CALCULATOR + SPECIALIST CARD
+        ══════════════════════════════════════ -->
+        <div class="bmi-card">
+            <div class="card-header">
+                <h3>⚖️ BMI Calculator</h3>
+            </div>
+
+            <!-- Unit toggle -->
+            
+
+            <!-- Inputs -->
+            <div class="bmi-inputs">
+                <div class="bmi-input-group">
+                    <label>👤 Gender</label>
+                    <select id="bmi-gender">
+                        <option value="male">Male</option>
+                        <option value="female">Female</option>
+                    </select>
+                </div>
+                <div class="bmi-input-group">
+                    <label>🎂 Age</label>
+                    <input type="number" id="bmi-age" placeholder="e.g. 30" min="2" max="120">
+                </div>
+                <!-- Metric -->
+                <div class="bmi-input-group" id="f-cm">
+                    <label>📏 Height (cm)</label>
+                    <input type="number" id="bmi-cm" placeholder="e.g. 170" min="50" max="250">
+                </div>
+                <div class="bmi-input-group" id="f-kg">
+                    <label>⚖️ Weight (kg)</label>
+                    <input type="number" id="bmi-kg" placeholder="e.g. 70" min="1" max="300">
+                </div>
+                <!-- Imperial (hidden by default) -->
+                <div class="bmi-input-group" id="f-ft" style="display:none">
+                    <label>📏 Height (ft)</label>
+                    <input type="number" id="bmi-ft" placeholder="5" min="1" max="8">
+                </div>
+                <div class="bmi-input-group" id="f-in" style="display:none">
+                    <label>📏 Inches</label>
+                    <input type="number" id="bmi-in" placeholder="7" min="0" max="11">
+                </div>
+                <div class="bmi-input-group" id="f-lbs" style="display:none">
+                    <label>⚖️ Weight (lbs)</label>
+                    <input type="number" id="bmi-lbs" placeholder="e.g. 154" min="1" max="660">
+                </div>
+            </div>
+
+            <button class="bmi-calculate-btn" onclick="calculateBMI()">⚖️ Calculate BMI</button>
+
+            <!-- Result -->
+            <div class="bmi-result" id="bmi-result">
+                <div class="bmi-number" id="bmi-value"></div>
+                <div class="bmi-category" id="bmi-category"></div>
+                <div class="bmi-bar-container">
+                    <div class="bmi-bar-fill" style="width:100%"></div>
+                    <div class="bmi-indicator" id="bmi-indicator"></div>
+                </div>
+                <div class="bmi-scale-labels">
+                    <span>Underweight<br>&lt;18.5</span>
+                    <span>Normal<br>18.5–24.9</span>
+                    <span>Overweight<br>25–29.9</span>
+                    <span>Obese<br>&gt;30</span>
+                </div>
+                <div class="bmi-details">
+                    <div class="bmi-detail-item"><div class="label">Ideal Weight Range</div><div class="value" id="bmi-ideal"></div></div>
+                    <div class="bmi-detail-item"><div class="label">Weight Status</div><div class="value" id="bmi-status"></div></div>
+                </div>
+            </div>
+
+            <!-- Specialist Card — shown only when BMI is NOT normal -->
+            <div class="specialist-card" id="spec-card">
+                <div class="spec-header">
+                    <div class="spec-avatar">MS</div>
+                    <div>
+                        <div class="spec-name">Marwa Safa</div>
+                        <div class="spec-credentials">MBA · LD · CBS · CIT</div>
+                    </div>
+                </div>
+                <div class="spec-body">
+                    <div class="spec-tags">
+                        <span class="spec-tag">✅ Registered Dietitian</span>
+                        <span class="spec-tag">⏱ 15+ Years Experience</span>
+                        <span class="spec-tag">💼 Business Consultant</span>
+                        <span class="spec-tag">🎓 Certified Int'l Trainer</span>
+                    </div>
+                    <div class="spec-note" id="spec-note">
+                        Your BMI is outside the healthy range. A personalized nutrition plan from a registered dietitian can help you reach your ideal weight safely and effectively.
+                    </div>
+                    <a id="wa-link" class="wa-btn" href="#" target="_blank">
+                        <svg class="wa-icon" viewBox="0 0 24 24" fill="white">
+                            <path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/>
+                        </svg>
+                        Book a consultation with Marwa Safa
+                    </a>
+                </div>
+            </div>
+
+        </div><!-- end bmi-card -->
+
+    </main>
+</div>
+
+<script>
+    // ── Charts ──
+    const bpData = <?php echo json_encode($bp_readings); ?>;
+    const hrData = <?php echo json_encode($hr_readings); ?>;
+    const glucoseData = <?php echo json_encode($glucose_readings); ?>;
+
+    <?php if(count($bp_readings) > 0): ?>
+    const bpLabels = bpData.map((r, i) => `${i + 1}`);
+    const bpSysValues = bpData.map(r => Number(r.value1));
+    const bpDiaValues = bpData.map(r => Number(r.value2));
+    new Chart(document.getElementById('bpCanvas'), {
+        type: 'line',
+        data: { labels: bpLabels, datasets: [
+            { label: 'Systolic', data: bpSysValues, borderColor: '#E74C3C', backgroundColor: 'rgba(231,76,60,0.1)', borderWidth: 2, tension: 0.4, fill: true },
+            { label: 'Diastolic', data: bpDiaValues, borderColor: '#3498DB', backgroundColor: 'rgba(52,152,219,0.1)', borderWidth: 2, tension: 0.4, fill: true }
+        ]},
+        options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'top' } }, scales: { y: { beginAtZero: false, min: 60, max: 150 } } }
+    });
+    document.getElementById('bp-sys-avg').textContent = Math.round(bpSysValues.reduce((a,b)=>a+b)/bpSysValues.length);
+    document.getElementById('bp-dia-avg').textContent = Math.round(bpDiaValues.reduce((a,b)=>a+b)/bpDiaValues.length);
+    <?php endif; ?>
+
+    <?php if(count($hr_readings) > 0): ?>
+    const hrLabels = hrData.map((r, i) => `${i + 1}`);
+    const hrValues = hrData.map(r => Number(r.value1));
+    new Chart(document.getElementById('hrCanvas'), {
+        type: 'line',
+        data: { labels: hrLabels, datasets: [
+            { label: 'Heart Rate', data: hrValues, borderColor: '#E74C3C', backgroundColor: 'rgba(231,76,60,0.1)', borderWidth: 2, tension: 0.4, fill: true, pointRadius: 4 }
+        ]},
+        options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'top' } }, scales: { y: { beginAtZero: false, min: 60, max: 90 } } }
+    });
+    document.getElementById('hr-avg').textContent = Math.round(hrValues.reduce((a,b)=>a+b)/hrValues.length);
+    document.getElementById('hr-max').textContent = Math.max(...hrValues);
+    document.getElementById('hr-min').textContent = Math.min(...hrValues);
+    <?php endif; ?>
+
+    <?php if(count($glucose_readings) > 0): ?>
+    const glucoseLabels = glucoseData.map((r, i) => `${i + 1}`);
+    const glucoseValues = glucoseData.map(r => Number(r.value1));
+    new Chart(document.getElementById('glucoseCanvas'), {
+        type: 'line',
+        data: { labels: glucoseLabels, datasets: [
+            { label: 'Blood Sugar', data: glucoseValues, borderColor: '#9B59B6', backgroundColor: 'rgba(155,89,182,0.1)', borderWidth: 2, tension: 0.4, fill: true, pointRadius: 4 }
+        ]},
+        options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'top' } }, scales: { y: { beginAtZero: false, min: 70, max: 120 } } }
+    });
+    document.getElementById('glucose-avg').textContent = Math.round(glucoseValues.reduce((a,b)=>a+b)/glucoseValues.length);
+    document.getElementById('glucose-max').textContent = Math.max(...glucoseValues);
+    document.getElementById('glucose-min').textContent = Math.min(...glucoseValues);
+    <?php endif; ?>
+
+    function showChart(type) {
+        document.querySelectorAll('.chart-container').forEach(c => c.classList.remove('active'));
+        document.querySelectorAll('.chart-tab').forEach(b => b.classList.remove('active'));
+        if(type === 'bp')      { document.getElementById('bp-container').classList.add('active');      document.querySelectorAll('.chart-tab')[0].classList.add('active'); }
+        else if(type === 'hr') { document.getElementById('hr-container').classList.add('active');      document.querySelectorAll('.chart-tab')[1].classList.add('active'); }
+        else                   { document.getElementById('glucose-container').classList.add('active'); document.querySelectorAll('.chart-tab')[2].classList.add('active'); }
+    }
+
+    // ── BMI Calculator ──
+    let currentUnit = 'metric';
+
+    function setUnit(unit) {
+        currentUnit = unit;
+        document.getElementById('btn-metric').classList.toggle('active', unit === 'metric');
+        document.getElementById('btn-imperial').classList.toggle('active', unit === 'imperial');
+        document.getElementById('f-cm').style.display  = unit === 'metric' ? '' : 'none';
+        document.getElementById('f-kg').style.display  = unit === 'metric' ? '' : 'none';
+        document.getElementById('f-ft').style.display  = unit === 'imperial' ? '' : 'none';
+        document.getElementById('f-in').style.display  = unit === 'imperial' ? '' : 'none';
+        document.getElementById('f-lbs').style.display = unit === 'imperial' ? '' : 'none';
+        document.getElementById('bmi-result').classList.remove('show');
+        document.getElementById('spec-card').classList.remove('show');
+    }
+
+    function calculateBMI() {
+        let heightM, weightKg;
+        if (currentUnit === 'metric') {
+            const cm = parseFloat(document.getElementById('bmi-cm').value);
+            const kg = parseFloat(document.getElementById('bmi-kg').value);
+            if (!cm || !kg) { alert('Please enter height and weight'); return; }
+            heightM = cm / 100; weightKg = kg;
+        } else {
+            const ft   = parseFloat(document.getElementById('bmi-ft').value) || 0;
+            const inch = parseFloat(document.getElementById('bmi-in').value) || 0;
+            const lbs  = parseFloat(document.getElementById('bmi-lbs').value);
+            if ((!ft && !inch) || !lbs) { alert('Please enter height and weight'); return; }
+            heightM = (ft * 12 + inch) * 0.0254; weightKg = lbs * 0.453592;
+        }
+
+        const bmi = weightKg / (heightM * heightM);
+        const bmiRounded = Math.round(bmi * 10) / 10;
+
+        let category, color, bgColor, status, noteText;
+        if (bmi < 18.5) {
+            category = '⬇️ Underweight';   color = '#2196F3'; bgColor = '#e3f2fd'; status = 'Below normal';
+            noteText = 'Your BMI indicates you are underweight. A registered dietitian can help you build a healthy, balanced nutrition plan to reach your ideal weight.';
+        } else if (bmi < 25) {
+            category = '✅ Normal Weight';  color = '#4CAF50'; bgColor = '#e8f5e9'; status = 'Healthy';
+            noteText = '';
+        } else if (bmi < 30) {
+            category = '⚠️ Overweight';    color = '#FF9800'; bgColor = '#fff3e0'; status = 'Above normal';
+            noteText = 'Your BMI indicates you are overweight. A personalized nutrition plan from a registered dietitian can help you reach a healthy weight safely and effectively.';
+        } else {
+            category = '🔴 Obese';         color = '#F44336'; bgColor = '#ffebee'; status = 'High risk';
+            noteText = 'Your BMI indicates obesity, which may carry health risks. Consulting a registered dietitian is an important first step toward a healthier lifestyle.';
+        }
+
+        const idealMinKg = 18.5 * heightM * heightM;
+        const idealMaxKg = 24.9 * heightM * heightM;
+        const idealRange = currentUnit === 'metric'
+            ? `${Math.round(idealMinKg)}–${Math.round(idealMaxKg)} kg`
+            : `${Math.round(idealMinKg * 2.205)}–${Math.round(idealMaxKg * 2.205)} lbs`;
+
+        const pos = Math.min(Math.max(((bmi - 15) / 25) * 100, 2), 98);
+
+        const result = document.getElementById('bmi-result');
+        result.style.background = bgColor;
+        result.classList.add('show');
+        document.getElementById('bmi-value').textContent    = bmiRounded;
+        document.getElementById('bmi-value').style.color    = color;
+        document.getElementById('bmi-category').textContent = category;
+        document.getElementById('bmi-category').style.color = color;
+        document.getElementById('bmi-indicator').style.left = pos + '%';
+        document.getElementById('bmi-ideal').textContent    = idealRange;
+        document.getElementById('bmi-status').textContent   = status;
+        document.getElementById('bmi-status').style.color   = color;
+
+        // Show specialist card only when NOT normal
+        const isNormal  = bmi >= 18.5 && bmi < 25;
+        const specCard  = document.getElementById('spec-card');
+        if (!isNormal) {
+            document.getElementById('spec-note').textContent = noteText;
+            const msg = encodeURIComponent(`Hello Marwa, I calculated my BMI and got ${bmiRounded} (${category.replace(/[^\w\s]/gi,'').trim()}). I would like to book a nutrition consultation.`);
+            document.getElementById('wa-link').href = `https://wa.me/96171701792?text=${msg}`;
+            specCard.classList.add('show');
+            specCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        } else {
+            specCard.classList.remove('show');
+            result.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+    }
+</script>
+</body>
+</html>
+
+doctor 
+
+<?php
+session_start();
+include '../includes/config.php';
+
+if(!isset($_SESSION['user_id']) || $_SESSION['role'] != 'doctor') {
+    header('Location: ../login.php');
+    exit();
+}
+
+$doctor_id = $_SESSION['user_id'];
+$doctor_name = $_SESSION['user_name'];
+
+// Fetch statistics
+$stats = [
+    'total_patients' => 0,
+    'appointments_today' => 0,
+    'total_visits' => 0,
+    'pending_appointments' => 0
+];
+
+// Number of patients from access_permissions
+$result = mysqli_query($conn, "SELECT COUNT(DISTINCT patient_id) as total FROM access_permissions WHERE viewer_user_id = $doctor_id");
+if($row = mysqli_fetch_assoc($result)) {
+    $stats['total_patients'] = $row['total'];
+}
+
+// Total visits
+$result = mysqli_query($conn, "SELECT COUNT(*) as total FROM doctor_visits WHERE doctor_id = $doctor_id");
+if($row = mysqli_fetch_assoc($result)) {
+    $stats['total_visits'] = $row['total'];
+}
+
+// Upcoming appointments
+// $result = mysqli_query($conn, "SELECT COUNT(*) as total FROM doctor_visits WHERE doctor_id = $doctor_id AND visit_date > CURDATE()");
+// if($row = mysqli_fetch_assoc($result)) {
+//     $stats['pending_appointments'] = $row['total'];
+// }
+
+// Recent patients from access_permissions
+$recent_patients = [];
+$query = "SELECT DISTINCT u.user_id, u.f_name, u.l_name, u.email,
+          (SELECT COUNT(*) FROM doctor_visits WHERE patient_id = u.user_id AND doctor_id = $doctor_id) as visit_count,
+          (SELECT MAX(visit_date) FROM doctor_visits WHERE patient_id = u.user_id AND doctor_id = $doctor_id) as last_visit,
+          ap.permission_type,
+          ap.permission_id as permission_order
+          FROM users u
+          INNER JOIN access_permissions ap ON u.user_id = ap.patient_id
+          WHERE ap.viewer_user_id = $doctor_id
+          ORDER BY ap.permission_id DESC
+          LIMIT 5";
+$result = mysqli_query($conn, $query);
+if($result) {
+    while($row = mysqli_fetch_assoc($result)) {
+        $recent_patients[] = $row;
+    }
+}
+
+// Upcoming appointments
+// $upcoming_appointments = [];
+// $query = "SELECT dv.*, u.f_name, u.l_name, f.facility_name
+//           FROM doctor_visits dv
+//           JOIN users u ON dv.patient_id = u.user_id
+//           JOIN facilities f ON dv.facility_id = f.facility_id
+//           WHERE dv.doctor_id = $doctor_id AND dv.visit_date >= CURDATE()
+//           ORDER BY dv.visit_date ASC
+//           LIMIT 5";
+// $result = mysqli_query($conn, $query);
+// if($result) {
+//     while($row = mysqli_fetch_assoc($result)) {
+//         $upcoming_appointments[] = $row;
+//     }
+// }
+?>
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dashboard - Doctor</title>
+    <link rel="stylesheet" href="../assests/css/style.css">
+    <style>
+        .dashboard-container { display: flex; min-height: 100vh; background: #f5f7fa; }
+        .sidebar { width: 280px; background: white; box-shadow: 2px 0 10px rgba(0,0,0,0.1); position: fixed; height: 100vh; overflow-y: auto; }
+        .sidebar-header { padding: 25px 20px; background: linear-gradient(135deg, #50C878 0%, #27AE60 100%); color: white; }
+        .sidebar-header h2 { font-size: 1.3rem; margin-bottom: 5px; }
+        .sidebar-header p { font-size: 0.9rem; opacity: 0.9; }
+        .sidebar-menu { padding: 20px 0; }
+        .menu-item { padding: 15px 25px; color: #333; text-decoration: none; display: flex; align-items: center; gap: 12px; transition: all 0.3s ease; border-left: 3px solid transparent; }
+        .menu-item:hover, .menu-item.active { background: #e8f5e9; color: #27AE60; border-left-color: #27AE60; }
+        .menu-item .icon { font-size: 1.3rem; }
+        .main-content { margin-left: 280px; flex: 1; padding: 30px; }
+        .top-bar { background: white; padding: 20px 30px; border-radius: 15px; margin-bottom: 30px; display: flex; justify-content: space-between; align-items: center; box-shadow: 0 2px 10px rgba(0,0,0,0.05); }
+        .top-bar h1 { color: #2C3E50; font-size: 1.8rem; }
+        .logout-btn { background: #E74C3C; color: white; padding: 10px 20px; border-radius: 8px; text-decoration: none; transition: all 0.3s ease; }
+        .logout-btn:hover { background: #c0392b; }
+        .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 20px; margin-bottom: 30px; }
+        .stat-card { background: white; padding: 25px; border-radius: 15px; box-shadow: 0 2px 10px rgba(0,0,0,0.05); transition: all 0.3s ease; }
+        .stat-card:hover { transform: translateY(-5px); box-shadow: 0 5px 20px rgba(0,0,0,0.1); }
+        .stat-card .icon { font-size: 2.5rem; margin-bottom: 10px; }
+        .stat-card h3 { font-size: 2rem; color: #2C3E50; margin-bottom: 5px; }
+        .stat-card p { color: #7f8c8d; font-size: 0.95rem; }
+        .card { background: white; padding: 25px; border-radius: 15px; box-shadow: 0 2px 10px rgba(0,0,0,0.05); margin-bottom: 20px; }
+        .card-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; padding-bottom: 15px; border-bottom: 2px solid #f0f0f0; }
+        .card-header h3 { color: #2C3E50; font-size: 1.3rem; }
+        .view-all { color: #27AE60; text-decoration: none; font-size: 0.9rem; font-weight: 600; }
+        .view-all:hover { text-decoration: underline; }
+        .appointment-item, .patient-item { padding: 15px; border-radius: 10px; background: #f8f9fa; margin-bottom: 12px; transition: all 0.3s ease; }
+        .appointment-item:hover, .patient-item:hover { background: #e9ecef; transform: translateX(5px); }
+        .appointment-item strong, .patient-item strong { color: #27AE60; }
+        .empty-state { text-align: center; padding: 40px 20px; color: #7f8c8d; }
+        .empty-state .icon { font-size: 4rem; opacity: 0.3; margin-bottom: 15px; }
+    </style>
+</head>
+<body>
+    <div class="dashboard-container">
+        <aside class="sidebar">
+            <div class="sidebar-header">
+                <h2>🩺 Medi-Connect</h2>
+                <p>Dr. <?php echo $doctor_name; ?></p>
+            </div>
+            <nav class="sidebar-menu">
+                <a href="dashboard.php" class="menu-item active">
+                    <span class="icon">📊</span><span>Dashboard</span>
+                </a>
+                <a href="appointments.php"     class="menu-item "><span class="icon">🗓️</span><span>Appointments</span></a>
+                <!-- <a href="my-patients.php" class="menu-item"><span>👥</span> My Patients</a> -->
+                <a href="patient-records.php" class="menu-item"><span>📋</span> Patient Records</a>
+                <a href="add-notes.php" class="menu-item">
+                    <span class="icon">📝</span><span>Add Notes</span>
+                </a>
+                <a href="edit_profile.php" class="menu-item">
+                    <span class="icon">✏️</span><span>Edit Profile</span>
+                </a>
+                <a href="profile.php" class="menu-item">
+                    <span class="icon">👤</span><span>Profile</span>
+                </a>
+            </nav>
+        </aside>
+
+        <main class="main-content">
+            <div class="top-bar">
+                <h1>📊 Dashboard</h1>
+                <a href="../logout.php" class="logout-btn">Logout</a>
+            </div>
+
+            <div class="stats-grid">
+                <div class="stat-card">
+                    <div class="icon">👥</div>
+                    <h3><?php echo $stats['total_patients']; ?></h3>
+                    <p>Total Patients</p>
+                </div>
+                <div class="stat-card">
+                    <div class="icon">🩺</div>
+                    <h3><?php echo $stats['total_visits']; ?></h3>
+                    <p>Total Visits</p>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <h3>👥 Recent Patients</h3>
+                    <a href="my-patients.php" class="view-all">View All →</a>
+                </div>
+                <?php if(count($recent_patients) > 0): ?>
+                    <?php foreach($recent_patients as $patient): ?>
+                        <div class="patient-item">
+                            <strong>👤 <?php echo $patient['f_name'] . ' ' . $patient['l_name']; ?></strong>
+                            <br>
+                            <span style="color: #666; font-size: 0.9rem;">
+                                📧 <?php echo $patient['email']; ?> • 
+                                🔐 <?php echo $patient['permission_type'] == 'write' ? 'Read & Write' : 'Read Only'; ?>
+                                <?php if($patient['visit_count'] > 0): ?>
+                                    • 🩺 <?php echo $patient['visit_count']; ?> visit<?php echo $patient['visit_count'] > 1 ? 's' : ''; ?>
+                                <?php endif; ?>
+                                <?php if($patient['last_visit']): ?>
+                                    • Last visit: <?php echo $patient['last_visit']; ?>
+                                <?php endif; ?>
+                            </span>
+                        </div>
+                    <?php endforeach; ?>
+                <?php else: ?>
+                    <div class="empty-state">
+                        <div class="icon">👥</div>
+                        <p>No Patients</p>
+                        <p style="font-size: 0.9rem; margin-top: 10px;">No patient has granted you access yet</p>
+                    </div>
+                <?php endif; ?>
+            </div>
+        </main>
+    </div>
+</body>
+</html> 
+
+
+<?php
+session_start();
+include '../includes/config.php';
+
+if(!isset($_SESSION['user_id']) || $_SESSION['role'] != 'super_admin') {
+    header('Location: ../login.php');
+    exit();
+}
+
+$admin_name = $_SESSION['user_name'];
+
+// General statistics
+$stats = [
+    'total_patients' => 0,
+    'total_doctors' => 0,
+    'total_facilities' => 0,
+    'total_facility_admins' => 0,
+    'total_records' => 0,
+    'total_appointments' => 0
+];
+
+$result = mysqli_query($conn, "SELECT COUNT(*) as total FROM users WHERE role = 'patient'");
+$row = mysqli_fetch_assoc($result);
+$stats['total_patients'] = $row['total'];
+
+$result = mysqli_query($conn, "SELECT COUNT(*) as total FROM users WHERE role = 'doctor'");
+$row = mysqli_fetch_assoc($result);
+$stats['total_doctors'] = $row['total'];
+
+$result = mysqli_query($conn, "SELECT COUNT(*) as total FROM facilities");
+$row = mysqli_fetch_assoc($result);
+$stats['total_facilities'] = $row['total'];
+
+$result = mysqli_query($conn, "SELECT COUNT(*) as total FROM users WHERE role = 'facility_admin'");
+$row = mysqli_fetch_assoc($result);
+$stats['total_facility_admins'] = $row['total'];
+
+$result = mysqli_query($conn, "SELECT COUNT(*) as total FROM medical_records");
+$row = mysqli_fetch_assoc($result);
+$stats['total_records'] = $row['total'];
+
+$result = mysqli_query($conn, "SELECT COUNT(*) as total FROM doctor_visits");
+$row = mysqli_fetch_assoc($result);
+$stats['total_appointments'] = $row['total'];
+
+// Recent activities
+$recent_users = [];
+$query = "SELECT user_id, f_name, l_name, email, role FROM users ORDER BY user_id DESC LIMIT 10";
+$result = mysqli_query($conn, $query);
+while($row = mysqli_fetch_assoc($result)) {
+    $recent_users[] = $row;
+}
+?>
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+    <meta charset="UTF-8">
+    <title>Super Admin Dashboard</title>
+    <link rel="stylesheet" href="../assets/css/style.css">
+    <style>
+        .dashboard-container { display: flex; min-height: 100vh; background: #f5f7fa; }
+        .sidebar { width: 280px; background: white; box-shadow: 2px 0 10px rgba(0,0,0,0.1); position: fixed; height: 100vh; overflow-y: auto; }
+        .sidebar-header { padding: 25px 20px; background: linear-gradient(135deg, #5f27cd 0%, #341f97 100%); color: white; }
+        .sidebar-header h2 { font-size: 1.3rem; margin-bottom: 5px; }
+        .sidebar-header p { font-size: 0.9rem; opacity: 0.9; }
+        .sidebar-menu { padding: 20px 0; }
+        .menu-item { padding: 15px 25px; color: #333; text-decoration: none; display: flex; align-items: center; gap: 12px; transition: all 0.3s ease; border-left: 3px solid transparent; }
+        .menu-item:hover, .menu-item.active { background: #f3e5ff; color: #5f27cd; border-left-color: #5f27cd; }
+        .menu-item .icon { font-size: 1.3rem; }
+        .main-content { margin-left: 280px; flex: 1; padding: 30px; }
+        .top-bar { background: white; padding: 20px 30px; border-radius: 15px; margin-bottom: 30px; display: flex; justify-content: space-between; align-items: center; box-shadow: 0 2px 10px rgba(0,0,0,0.05); }
+        .top-bar h1 { color: #2C3E50; font-size: 1.8rem; }
+        .logout-btn { background: #E74C3C; color: white; padding: 10px 20px; border-radius: 8px; text-decoration: none; }
+        .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 20px; margin-bottom: 30px; }
+        .stat-card { background: white; padding: 25px; border-radius: 15px; box-shadow: 0 2px 10px rgba(0,0,0,0.05); transition: all 0.3s ease; }
+        .stat-card:hover { transform: translateY(-5px); }
+        .stat-card .icon { font-size: 2.5rem; margin-bottom: 10px; }
+        .stat-card h3 { font-size: 2rem; color: #2C3E50; margin-bottom: 5px; }
+        .stat-card p { color: #7f8c8d; font-size: 0.95rem; }
+        .card { background: white; padding: 25px; border-radius: 15px; box-shadow: 0 2px 10px rgba(0,0,0,0.05); }
+        .card h3 { color: #2C3E50; margin-bottom: 20px; padding-bottom: 15px; border-bottom: 2px solid #f0f0f0; }
+        .user-item { padding: 15px; background: #f8f9fa; border-radius: 10px; margin-bottom: 12px; }
+        .user-item strong { color: #5f27cd; }
+            #google_translate_element {
+            position: fixed;
+            top: 10px;
+            left: 10px;
+            z-index: 9999;
+            background: #fff;
+            padding: 5px 10px;
+            border-radius: 5px;
+            box-shadow: 0 2px 5px rgba(0,0,0,0.2);
+        }
+    </style>
+</head>
+<body>
+
+      <div class="dashboard-container">
+        <aside class="sidebar">
+            <div class="sidebar-header">
+                <h2>👑 Super Admin</h2>
+                <p><?php echo $admin_name; ?></p>
+            </div>
+            <nav class="sidebar-menu">
+                <a href="dashboard.php" class="menu-item active"><span class="icon">📊</span><span>Dashboard</span></a>
+                <a href="manage-users.php" class="menu-item"><span class="icon">👥</span><span>Manage Users</span></a>
+                <a href="manage-facilities.php" class="menu-item "><span class="icon">🏥</span><span>Manage Facilities</span></a>
+                <a href="all-records.php" class="menu-item"><span class="icon">📋</span><span>All Records</span></a>
+                <a href="profile.php" class="menu-item"><span class="icon">👤</span><span>Profile</span></a>
+            </nav>
+        </aside>
+        <main class="main-content">
+            <div class="top-bar">
+                <h1>📊 Super Admin Dashboard</h1>
+                <a href="../logout.php" class="logout-btn">Logout</a>
+            </div>
+            <div class="stats-grid">
+                <div class="stat-card">
+                    <div class="icon">👥</div>
+                    <h3><?php echo $stats['total_patients']; ?></h3>
+                    <p>Patients</p>
+                </div>
+                <div class="stat-card">
+                    <div class="icon">👨‍⚕️</div>
+                    <h3><?php echo $stats['total_doctors']; ?></h3>
+                    <p>Doctors</p>
+                </div>
+                <div class="stat-card">
+                    <div class="icon">🏥</div>
+                    <h3><?php echo $stats['total_facilities']; ?></h3>
+                    <p>Medical Facilities</p>
+                </div>
+                <div class="stat-card">
+                    <div class="icon">🔑</div>
+                    <h3><?php echo $stats['total_facility_admins']; ?></h3>
+                    <p>Facility Admins</p>
+                </div>
+                <div class="stat-card">
+                    <div class="icon">📋</div>
+                    <h3><?php echo $stats['total_records']; ?></h3>
+                    <p>Medical Records</p>
+                </div>
+              
+            </div>
+            <div class="card">
+                <h3>👥 Recent Users</h3>
+                <?php foreach($recent_users as $user): ?>
+                    <div class="user-item">
+                        <strong>#<?php echo $user['user_id']; ?> - <?php echo $user['f_name'] . ' ' . $user['l_name']; ?></strong>
+                        <br>
+                        <span style="color: #666; font-size: 0.9rem;">
+                            📧 <?php echo $user['email']; ?> • 
+                            🎭 <?php 
+                            if($user['role'] == 'patient') echo 'Patient';
+                            elseif($user['role'] == 'doctor') echo 'Doctor';
+                            elseif($user['role'] == 'facility_admin') echo 'Facility Admin';
+                            elseif($user['role'] == 'super_admin') echo 'Super Admin';
+                            ?>
+                        </span>
+                    </div>
+                <?php endforeach; ?>
+            </div>
+        </main>
+    </div>
+</body>
+</html>
+
+super admin 
+<?php
+session_start();
+include '../includes/config.php';
+
+if(!isset($_SESSION['user_id']) || $_SESSION['role'] != 'super_admin') {
+    header('Location: ../login.php');
+    exit();
+}
+
+$admin_name = $_SESSION['user_name'];
+
+// General statistics
+$stats = [
+    'total_patients' => 0,
+    'total_doctors' => 0,
+    'total_facilities' => 0,
+    'total_facility_admins' => 0,
+    'total_records' => 0,
+    'total_appointments' => 0
+];
+
+$result = mysqli_query($conn, "SELECT COUNT(*) as total FROM users WHERE role = 'patient'");
+$row = mysqli_fetch_assoc($result);
+$stats['total_patients'] = $row['total'];
+
+$result = mysqli_query($conn, "SELECT COUNT(*) as total FROM users WHERE role = 'doctor'");
+$row = mysqli_fetch_assoc($result);
+$stats['total_doctors'] = $row['total'];
+
+$result = mysqli_query($conn, "SELECT COUNT(*) as total FROM facilities");
+$row = mysqli_fetch_assoc($result);
+$stats['total_facilities'] = $row['total'];
+
+$result = mysqli_query($conn, "SELECT COUNT(*) as total FROM users WHERE role = 'facility_admin'");
+$row = mysqli_fetch_assoc($result);
+$stats['total_facility_admins'] = $row['total'];
+
+$result = mysqli_query($conn, "SELECT COUNT(*) as total FROM medical_records");
+$row = mysqli_fetch_assoc($result);
+$stats['total_records'] = $row['total'];
+
+$result = mysqli_query($conn, "SELECT COUNT(*) as total FROM doctor_visits");
+$row = mysqli_fetch_assoc($result);
+$stats['total_appointments'] = $row['total'];
+
+// Recent activities
+$recent_users = [];
+$query = "SELECT user_id, f_name, l_name, email, role FROM users ORDER BY user_id DESC LIMIT 10";
+$result = mysqli_query($conn, $query);
+while($row = mysqli_fetch_assoc($result)) {
+    $recent_users[] = $row;
+}
+?>
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+    <meta charset="UTF-8">
+    <title>Super Admin Dashboard</title>
+    <link rel="stylesheet" href="../assets/css/style.css">
+    <style>
+        .dashboard-container { display: flex; min-height: 100vh; background: #f5f7fa; }
+        .sidebar { width: 280px; background: white; box-shadow: 2px 0 10px rgba(0,0,0,0.1); position: fixed; height: 100vh; overflow-y: auto; }
+        .sidebar-header { padding: 25px 20px; background: linear-gradient(135deg, #5f27cd 0%, #341f97 100%); color: white; }
+        .sidebar-header h2 { font-size: 1.3rem; margin-bottom: 5px; }
+        .sidebar-header p { font-size: 0.9rem; opacity: 0.9; }
+        .sidebar-menu { padding: 20px 0; }
+        .menu-item { padding: 15px 25px; color: #333; text-decoration: none; display: flex; align-items: center; gap: 12px; transition: all 0.3s ease; border-left: 3px solid transparent; }
+        .menu-item:hover, .menu-item.active { background: #f3e5ff; color: #5f27cd; border-left-color: #5f27cd; }
+        .menu-item .icon { font-size: 1.3rem; }
+        .main-content { margin-left: 280px; flex: 1; padding: 30px; }
+        .top-bar { background: white; padding: 20px 30px; border-radius: 15px; margin-bottom: 30px; display: flex; justify-content: space-between; align-items: center; box-shadow: 0 2px 10px rgba(0,0,0,0.05); }
+        .top-bar h1 { color: #2C3E50; font-size: 1.8rem; }
+        .logout-btn { background: #E74C3C; color: white; padding: 10px 20px; border-radius: 8px; text-decoration: none; }
+        .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 20px; margin-bottom: 30px; }
+        .stat-card { background: white; padding: 25px; border-radius: 15px; box-shadow: 0 2px 10px rgba(0,0,0,0.05); transition: all 0.3s ease; }
+        .stat-card:hover { transform: translateY(-5px); }
+        .stat-card .icon { font-size: 2.5rem; margin-bottom: 10px; }
+        .stat-card h3 { font-size: 2rem; color: #2C3E50; margin-bottom: 5px; }
+        .stat-card p { color: #7f8c8d; font-size: 0.95rem; }
+        .card { background: white; padding: 25px; border-radius: 15px; box-shadow: 0 2px 10px rgba(0,0,0,0.05); }
+        .card h3 { color: #2C3E50; margin-bottom: 20px; padding-bottom: 15px; border-bottom: 2px solid #f0f0f0; }
+        .user-item { padding: 15px; background: #f8f9fa; border-radius: 10px; margin-bottom: 12px; }
+        .user-item strong { color: #5f27cd; }
+            #google_translate_element {
+            position: fixed;
+            top: 10px;
+            left: 10px;
+            z-index: 9999;
+            background: #fff;
+            padding: 5px 10px;
+            border-radius: 5px;
+            box-shadow: 0 2px 5px rgba(0,0,0,0.2);
+        }
+    </style>
+</head>
+<body>
+
+      <div class="dashboard-container">
+        <aside class="sidebar">
+            <div class="sidebar-header">
+                <h2>👑 Super Admin</h2>
+                <p><?php echo $admin_name; ?></p>
+            </div>
+            <nav class="sidebar-menu">
+                <a href="dashboard.php" class="menu-item active"><span class="icon">📊</span><span>Dashboard</span></a>
+                <a href="manage-users.php" class="menu-item"><span class="icon">👥</span><span>Manage Users</span></a>
+                <a href="manage-facilities.php" class="menu-item "><span class="icon">🏥</span><span>Manage Facilities</span></a>
+                <a href="all-records.php" class="menu-item"><span class="icon">📋</span><span>All Records</span></a>
+                <a href="profile.php" class="menu-item"><span class="icon">👤</span><span>Profile</span></a>
+            </nav>
+        </aside>
+        <main class="main-content">
+            <div class="top-bar">
+                <h1>📊 Super Admin Dashboard</h1>
+                <a href="../logout.php" class="logout-btn">Logout</a>
+            </div>
+            <div class="stats-grid">
+                <div class="stat-card">
+                    <div class="icon">👥</div>
+                    <h3><?php echo $stats['total_patients']; ?></h3>
+                    <p>Patients</p>
+                </div>
+                <div class="stat-card">
+                    <div class="icon">👨‍⚕️</div>
+                    <h3><?php echo $stats['total_doctors']; ?></h3>
+                    <p>Doctors</p>
+                </div>
+                <div class="stat-card">
+                    <div class="icon">🏥</div>
+                    <h3><?php echo $stats['total_facilities']; ?></h3>
+                    <p>Medical Facilities</p>
+                </div>
+                <div class="stat-card">
+                    <div class="icon">🔑</div>
+                    <h3><?php echo $stats['total_facility_admins']; ?></h3>
+                    <p>Facility Admins</p>
+                </div>
+                <div class="stat-card">
+                    <div class="icon">📋</div>
+                    <h3><?php echo $stats['total_records']; ?></h3>
+                    <p>Medical Records</p>
+                </div>
+              
+            </div>
+            <div class="card">
+                <h3>👥 Recent Users</h3>
+                <?php foreach($recent_users as $user): ?>
+                    <div class="user-item">
+                        <strong>#<?php echo $user['user_id']; ?> - <?php echo $user['f_name'] . ' ' . $user['l_name']; ?></strong>
+                        <br>
+                        <span style="color: #666; font-size: 0.9rem;">
+                            📧 <?php echo $user['email']; ?> • 
+                            🎭 <?php 
+                            if($user['role'] == 'patient') echo 'Patient';
+                            elseif($user['role'] == 'doctor') echo 'Doctor';
+                            elseif($user['role'] == 'facility_admin') echo 'Facility Admin';
+                            elseif($user['role'] == 'super_admin') echo 'Super Admin';
+                            ?>
+                        </span>
+                    </div>
+                <?php endforeach; ?>
+            </div>
+        </main>
+    </div>
+</body>
+</html>

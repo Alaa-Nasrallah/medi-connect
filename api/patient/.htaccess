@@ -1,0 +1,4 @@
+# AI Assistant / Lab RAG call Ollama or LM Studio — allow long requests on WAMP.
+<IfModule mod_php.c>
+    php_value max_execution_time 600
+</IfModule>

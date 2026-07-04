@@ -1,0 +1,370 @@
+<?php
+session_start();
+include '../includes/config.php';
+include '../includes/ai-functions.php';
+
+// Check login and patient permissions
+if (!isset($_SESSION['user_id']) || $_SESSION['role'] != 'patient') {
+    header('Location: ../login.php');
+    exit();
+}
+
+$patient_id = (int)$_SESSION['user_id'];
+$patient_name = $_SESSION['user_name'];
+
+// Fetch patient's lab results INCLUDING image_path for AI Vision analysis
+$lab_results = [];
+$query = "SELECT lr.result_id, lr.test_name, lr.test_result, lr.normal_range, lr.text_date, lr.image_path,
+          mr.record_id, f.facility_name
+          FROM lab_results lr
+          JOIN medical_records mr ON lr.record_id = mr.record_id
+          JOIN facilities f ON mr.facility_id = f.facility_id
+          WHERE mr.patient_id = $patient_id
+          ORDER BY lr.text_date DESC";
+$result = mysqli_query($conn, $query);
+while ($row = mysqli_fetch_assoc($result)) {
+    $lab_results[] = $row;
+}
+
+?>
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Lab Analysis - Medi-Connect</title>
+    <link rel="stylesheet" href="../assets/css/style.css">
+    <link rel="stylesheet" href="../assets/css/ai-chat.css">
+
+    <style>
+        .dashboard-container { display: flex; min-height: 100vh; background: #f5f7fa; }
+        .sidebar {
+            width: 280px; background: white; box-shadow: 2px 0 10px rgba(0,0,0,0.1);
+            position: fixed; height: 100vh; overflow-y: auto; z-index: 10;
+        }
+        .sidebar-header {
+            padding: 25px 20px;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+        }
+        .sidebar-header h2 { font-size: 1.3rem; margin-bottom: 5px; }
+        .sidebar-header p { font-size: 0.9rem; opacity: 0.9; }
+        .sidebar-menu { padding: 20px 0; }
+        .menu-item {
+            padding: 15px 25px; color: #333; text-decoration: none;
+            display: flex; align-items: center; gap: 12px;
+            transition: all 0.3s ease; border-left: 3px solid transparent;
+        }
+        .menu-item:hover, .menu-item.active {
+            background: #f0f4ff; color: #4A90E2; border-left-color: #4A90E2;
+        }
+        .menu-item .icon { font-size: 1.3rem; }
+
+        .main-content { margin-left: 280px; flex: 1; padding: 30px; }
+        .top-bar {
+            background: white; padding: 20px 30px; border-radius: 15px;
+            margin-bottom: 30px; display: flex; justify-content: space-between;
+            align-items: center; box-shadow: 0 2px 10px rgba(0,0,0,0.05);
+        }
+        .top-bar h1 { color: #2C3E50; font-size: 1.8rem; }
+        .logout-btn {
+            background: #E74C3C; color: white; padding: 10px 20px;
+            border-radius: 8px; text-decoration: none; transition: all 0.3s ease;
+        }
+        .logout-btn:hover { background: #c0392b; transform: translateY(-2px); }
+
+        .lab-results-grid { display: grid; gap: 12px; margin-bottom: 25px; }
+        .lab-result-card {
+            background: white; padding: 18px 22px; border-radius: 12px;
+            border: 2px solid #e0e0e0; cursor: pointer;
+            transition: all 0.2s ease; display: flex; justify-content: space-between;
+            align-items: center;
+        }
+        .lab-result-card:hover { border-color: #667eea; background: #f8f9ff; }
+        .lab-result-card.selected { border-color: #667eea; background: #f0f4ff; }
+
+        .lab-result-card .test-info h4 { color: #2c3e50; margin-bottom: 5px; font-size: 1rem; }
+        .lab-result-card .test-info p { color: #7f8c8d; font-size: 0.85rem; }
+        .lab-result-card .test-value { text-align: right; }
+        .lab-result-card .test-value .result {
+            font-size: 1.2rem; font-weight: 700; color: #2c3e50;
+        }
+        .lab-result-card .test-value .range { font-size: 0.8rem; color: #95a5a6; }
+
+        .ai-chat-container {
+            margin-top: 20px; background: #fff; border-radius: 12px; padding: 18px;
+            border: 1px solid #e9edf3;
+        }
+        #lab-chat-messages {
+            max-height: 260px; overflow: auto; padding: 10px; background: #f8f9fa;
+            border-radius: 10px;
+        }
+        #lab-chat-input {
+            flex: 1; padding: 12px; border: 1px solid #e0e0e0; border-radius: 10px;
+            resize: none; font-size: 0.95rem;
+        }
+        #lab-chat-send {
+            background: linear-gradient(135deg,#667eea 0%,#764ba2 100%);
+            color: #fff; border: none; padding: 12px 16px;
+            border-radius: 10px; cursor: not-allowed; min-width: 48px;
+        }
+        .chat-disclaimer { margin-top: 10px; font-size: 0.85rem; color: #e67e22; }
+
+        @media (max-width: 768px) {
+            .sidebar { width: 0; display: none; }
+            .main-content { margin-left: 0; padding: 15px; }
+        }
+
+    </style>
+</head>
+<body>
+<div class="dashboard-container">
+    <?php $patient_active_page = 'lab-analysis'; include __DIR__ . '/includes/sidebar.php'; ?>
+
+    <main class="main-content">
+        <div class="top-bar">
+            <h1>🔬 AI Lab Analysis</h1>
+            <a href="../logout.php" class="logout-btn">Logout</a>
+        </div>
+
+        <?php if (count($lab_results) > 0): ?>
+            <div class="lab-results-grid" id="lab-results-list">
+                <?php foreach ($lab_results as $lr): ?>
+                    <div class="lab-result-card" data-result-id="<?php echo (int)$lr['result_id']; ?>" data-image-path="<?php echo htmlspecialchars($lr['image_path'] ?? ''); ?>">
+                        <div class="test-info">
+                            <h4><?php echo htmlspecialchars($lr['test_name']); ?></h4>
+                            <p>📍 <?php echo htmlspecialchars($lr['facility_name']); ?> &nbsp;|&nbsp; 📅 <?php echo htmlspecialchars($lr['text_date']); ?>
+                                <?php if (!empty($lr['image_path'])): ?> &nbsp;|nbsp; 📷 <span style="color:#27ae60;">Image uploaded</span><?php endif; ?>
+                            </p>
+                        </div>
+                        <div class="test-value">
+                            <?php
+                            $result_display = trim((string)($lr['test_result'] ?? ''));
+                            $show_result = $result_display !== ''
+                                && strcasecmp($result_display, 'view image for result') !== 0
+                                && $result_display !== '-';
+                            $range_display = trim((string)($lr['normal_range'] ?? ''));
+                            $show_range = $range_display !== '' && $range_display !== '-';
+                            ?>
+                            <?php if ($show_result): ?>
+                            <div class="result"><?php echo htmlspecialchars($result_display); ?></div>
+                            <?php endif; ?>
+                            <?php if ($show_range): ?>
+                            <div class="range">Normal: <?php echo htmlspecialchars($range_display); ?></div>
+                            <?php endif; ?>
+                        </div>
+                    </div>
+                <?php endforeach; ?>
+            </div>
+
+            <div class="ai-chat-container" id="lab-chat-container">
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px;">
+                    <h4 id="lab-chat-header" style="margin:0; color:#667eea; font-size:1rem;">Select a lab result to chat</h4>
+                </div>
+
+                <div id="lab-chat-messages" style="max-height:260px; overflow:auto; padding:10px; background:#f8f9fa; border-radius:10px;">
+                    <div class="welcome" style="color:#7f8c8d; font-size:0.9rem;">
+                        Pick a lab result above, then ask unlimited follow-up questions about findings and what to discuss with your clinician.
+                    </div>
+                </div>
+
+                <div style="display:flex; gap:10px; margin-top:12px;">
+                    <textarea id="lab-chat-input" placeholder="Type your question about the selected lab..." rows="1" disabled></textarea>
+                    <button id="lab-chat-send" disabled>➤</button>
+                </div>
+
+                <div class="chat-disclaimer">⚠️ Medical info only—always discuss findings with your clinician.</div>
+            </div>
+
+        <?php else: ?>
+            <div class="empty-state">
+                <div class="icon">🧪</div>
+                <h3>No Lab Results Found</h3>
+                <p>You don't have any lab results in your records yet.</p>
+                <a href="medical-records.php" style="color:#667eea; text-decoration:none;">View Medical Records →</a>
+            </div>
+        <?php endif; ?>
+    </main>
+</div>
+
+<script>
+(function(){
+    document.addEventListener('DOMContentLoaded', function() {
+        const cards = document.querySelectorAll('.lab-result-card');
+        const labChatInput = document.getElementById('lab-chat-input');
+        const labChatSendBtn = document.getElementById('lab-chat-send');
+        const labChatMessages = document.getElementById('lab-chat-messages');
+        const labChatHeader = document.getElementById('lab-chat-header');
+
+        let selectedId = null;
+        let selectedImagePath = null;
+        const patientId = <?php echo $patient_id; ?>;
+
+        function escapeHtml(str) {
+            return (str ?? '').toString()
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;');
+        }
+
+        function formatText(text) {
+            return escapeHtml(text)
+                .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
+                .replace(/`([^`]+)`/g, '<code>$1</code>')
+                .replace(/\n/g, '<br>');
+        }
+
+        function appendMessage(role, content) {
+            const div = document.createElement('div');
+            div.className = role === 'user' ? 'imaging-chat-msg user' : 'imaging-chat-msg assistant';
+            div.innerHTML = '<div class="bubble">' + formatText(content) + '</div>';
+            labChatMessages.appendChild(div);
+            labChatMessages.scrollTop = labChatMessages.scrollHeight;
+        }
+
+        function appendTyping() {
+            const div = document.createElement('div');
+            div.className = 'imaging-chat-msg assistant typing';
+            div.innerHTML = '<div class="bubble"><div class="typing-indicator active" style="display:flex;"><span></span><span></span><span></span></div></div>';
+            labChatMessages.appendChild(div);
+            labChatMessages.scrollTop = labChatMessages.scrollHeight;
+            return div;
+        }
+
+        function setChatEnabled(enabled, reason) {
+            if (labChatInput) labChatInput.disabled = !enabled;
+            if (labChatSendBtn) labChatSendBtn.disabled = !enabled;
+            if (labChatHeader) {
+                labChatHeader.textContent = enabled
+                    ? 'Ask questions about the selected lab result'
+                    : (reason || 'Select a lab result to chat');
+            }
+        }
+
+        cards.forEach(card => {
+            card.addEventListener('click', function() {
+                cards.forEach(c => c.classList.remove('selected'));
+                this.classList.add('selected');
+
+                selectedId = this.dataset.resultId ? String(this.dataset.resultId) : null;
+                selectedImagePath = this.dataset.imagePath ? String(this.dataset.imagePath) : null;
+
+                if (selectedId) {
+                    setChatEnabled(true);
+                    if (labChatInput) labChatInput.value = '';
+                    loadChatHistory(selectedId);
+                } else {
+                    setChatEnabled(false, 'Select a lab result to chat');
+                    if (labChatMessages) {
+                        labChatMessages.innerHTML = '<div class="welcome" style="color:#7f8c8d; font-size:0.9rem;">Pick a lab result above to open its own chat.</div>';
+                    }
+                }
+            });
+        });
+
+        setChatEnabled(false, 'Select a lab result to chat');
+
+        async function loadChatHistory(resultId) {
+            if (!resultId) {
+                labChatMessages.innerHTML = '<div class="welcome" style="color:#7f8c8d; font-size:0.9rem;">Pick a lab result above, then ask unlimited follow-up questions about findings and what to discuss with your clinician.</div>';
+                return;
+            }
+
+            labChatMessages.innerHTML = '<div class="welcome" style="color:#7f8c8d; font-size:0.9rem;">Loading saved chat history...</div>';
+
+            try {
+                const response = await fetch(`../includes/ai-api.php?action=history&user_id=${patientId}&chat_type=patient&result_id=${resultId}&record_context=lab`);
+                const data = await response.json();
+
+                if (data.success && Array.isArray(data.history) && data.history.length > 0) {
+                    labChatMessages.innerHTML = '';
+                    data.history.forEach(msg => {
+                        appendMessage(msg.role === 'assistant' ? 'assistant' : 'user', msg.message);
+                    });
+                } else {
+                    labChatMessages.innerHTML = '<div class="welcome" style="color:#7f8c8d; font-size:0.9rem;">No saved chat history yet. Ask a question to start the conversation.</div>';
+                }
+            } catch (error) {
+                labChatMessages.innerHTML = '<div class="welcome" style="color:#7f8c8d; font-size:0.9rem;">Unable to load saved chat history.</div>';
+                console.error('Failed to load chat history:', error);
+            }
+        }
+
+        async function sendLabChat() {
+            if (!selectedId) {
+                alert('Please select a lab result first.');
+                return;
+            }
+            const message = (labChatInput.value || '').trim();
+            if (!message) return;
+
+            labChatInput.disabled = true;
+            if (labChatSendBtn) labChatSendBtn.disabled = true;
+
+            appendMessage('user', message);
+            labChatInput.value = '';
+
+            const typingNode = appendTyping();
+
+            try {
+                const formData = new FormData();
+                formData.append('action', 'lab_chat');
+                formData.append('result_id', selectedId);
+                formData.append('user_id', patientId);
+                formData.append('message', message);
+
+                const response = await fetch('../includes/ai-api.php', {
+                    method: 'POST',
+                    body: formData
+                });
+
+                let data;
+                try {
+                    data = await response.json();
+                } catch (e) {
+                    const raw = await response.text();
+                    if (typingNode) typingNode.remove();
+                    appendMessage('assistant', 'AI request failed (invalid JSON). HTTP: ' + response.status + '\n' + raw);
+                    return;
+                }
+
+                if (typingNode) typingNode.remove();
+
+                if (data && data.success) {
+                    const assistantText = data.response || data.explanation || data.result || 'No response.';
+                    appendMessage('assistant', assistantText);
+                } else {
+                    const err = (data && data.error) ? data.error : 'Failed to analyze';
+                    appendMessage('assistant', 'Error: ' + err);
+                }
+            } catch (err) {
+                if (typingNode) typingNode.remove();
+                appendMessage('assistant', 'Unable to connect to AI service. Please ensure your AI server is running.');
+            } finally {
+                labChatInput.disabled = false;
+                if (labChatSendBtn) labChatSendBtn.disabled = false;
+                labChatInput.focus();
+            }
+        }
+
+        if (labChatSendBtn) {
+            labChatSendBtn.addEventListener('click', (e) => {
+                e.preventDefault();
+                sendLabChat();
+            });
+        }
+
+        if (labChatInput) {
+            labChatInput.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    sendLabChat();
+                }
+            });
+        }
+    });
+})();
+</script>
+</body>
+</html>
+

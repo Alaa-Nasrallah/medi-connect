@@ -1,0 +1,2 @@
+# Allow phones on the same Wi-Fi to reach the API (WAMP default is "Require local" only).
+Require all granted
